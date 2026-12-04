@@ -129,4 +129,6 @@ Bundle the compiled `MacBridgeMac` binary with `mac/Info.plist` and `mac/AppIcon
 
 ## License
 
-Released under the [MIT License](./LICENSE).
+Released under the [GNU General Public License v3.0 (GPL-3.0)](./LICENSE) (prior releases up to `v1.0.1` remain under their original MIT License).
+
+See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for copyright and license notices covering third-party components (`libwdi`, `Wintun`) linked or bundled in Windows releases.

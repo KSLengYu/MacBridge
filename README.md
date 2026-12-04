@@ -129,4 +129,6 @@ swift build -c release
 
 ## 开源协议
 
-本项目基于 [MIT License](./LICENSE) 开源。
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE) 开源（`v1.0.1` 及之前已发布的版本仍适用其原始 MIT 协议）。
+
+Windows 端静态链接及发行包中包含的第三方组件（`libwdi`、`Wintun`）版权及协议声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
