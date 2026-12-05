@@ -1,0 +1,38 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法或体验优化建议 / Suggest an idea or improvement for MacBridge
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出任何有助于改进 MacBridge 的新特性或体验优化建议。
+        Suggestions and feature ideas for MacBridge are always welcome.
+
+  - type: dropdown
+    id: target_platform
+    attributes:
+      label: 目标平台 / Target Platform
+      options:
+        - Windows (Core / UI / Installer)
+        - macOS (App / Installer)
+        - Both Windows & macOS
+        - Documentation / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景或痛点 / Use Case & Motivation
+      description: 希望解决什么使用问题，或者期望带来怎样的体验提升？
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的实现方式 / Proposed Solution
+      description: 你理想中的交互方式或行为是什么样的？
+    validations:
+      required: false

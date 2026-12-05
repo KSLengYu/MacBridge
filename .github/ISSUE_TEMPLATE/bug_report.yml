@@ -1,0 +1,78 @@
+name: Bug 反馈 / Bug Report
+description: 反馈连接异常、驱动问题、崩溃或界面显示 Bug / Report a bug or connection issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈 MacBridge 问题。请尽量填写以下信息，方便快速定位问题。
+        Thank you for reporting an issue. Please provide the details below to help us reproduce and fix it.
+
+  - type: input
+    id: version
+    attributes:
+      label: MacBridge 版本 / Version
+      description: 例如 v1.0.1（Windows 安装版 / 便携版，macOS 安装版 / 便携版）
+      placeholder: "v1.0.1"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_env
+    attributes:
+      label: Windows 系统环境 / Windows Environment
+      description: 系统版本与架构（例如 Windows 11 24H2 x64）
+      placeholder: "Windows 11 24H2 x64"
+    validations:
+      required: true
+
+  - type: input
+    id: macos_env
+    attributes:
+      label: macOS 系统与芯片 / macOS & Chip
+      description: 系统版本与芯片架构（例如 macOS 15 / Apple Silicon arm64 或 Intel x86_64）
+      placeholder: "macOS 15.x (Apple Silicon arm64)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cable_type
+    attributes:
+      label: 线缆与接口类型 / Cable & Port Type
+      options:
+        - USB-C to USB-C (双 C 线直连)
+        - USB-A to USB-C (A 转 C 数据线)
+        - USB-A + A-to-C Adapter (A 口加转接头)
+        - USB4 / Thunderbolt Cable
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / What Happened
+      description: 请清晰描述实际现象与预期行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 插入数据线并启动 MacBridgeUI.exe
+        2. 点击“一键识别并连接”
+        3. 观察到...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图 / Logs & Screenshots
+      description: 可粘贴 Windows 端或 Mac 端界面日志（注意自行隐藏个人敏感信息）。
+      render: text
+    validations:
+      required: false
