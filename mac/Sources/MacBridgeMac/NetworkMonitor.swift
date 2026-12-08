@@ -94,7 +94,9 @@ final class BridgeMonitor: ObservableObject {
     }()
 
     private var serverFd: Int32 = -1
+    private nonisolated static let maxConcurrentServerClients = 3
     private let stopLock = OSAllocatedUnfairLock(initialState: false)
+    private let activeServerClientsLock = OSAllocatedUnfairLock(initialState: 0)
     private let cancelLock = OSAllocatedUnfairLock(initialState: SpeedCancelState())
     private let activePairLock = OSAllocatedUnfairLock(initialState: (localIp: defaultLocalIp, peerIp: defaultPeerIp))
     private let probeQueue = DispatchQueue(label: "com.kslengyu.macbridge.probe", qos: .utility)
@@ -428,6 +430,47 @@ final class BridgeMonitor: ObservableObject {
 
     // MARK: - Benchmark Server (Port 19876)
 
+    private nonisolated static func isAuthorizedBridgePeer(_ addr: sockaddr_in) -> Bool {
+        var addrCopy = addr.sin_addr
+        var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(ipBuf.count)) != nil else { return false }
+        let remoteIp = String(cString: ipBuf)
+        if remoteIp == "127.0.0.1" { return true }
+
+        guard let pfxIdx = candidatePrefixes.firstIndex(where: { remoteIp == "\($0).2" }) else {
+            return false
+        }
+        let expectedLocalIp = "\(candidatePrefixes[pfxIdx]).1"
+
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return false }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var cur: UnsafeMutablePointer<ifaddrs>? = first
+        while let p = cur {
+            defer { cur = p.pointee.ifa_next }
+            let name = String(cString: p.pointee.ifa_name)
+            guard name.hasPrefix("en"), let ifAddr = p.pointee.ifa_addr,
+                  ifAddr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(p.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 else { continue }
+
+            var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(ifAddr, socklen_t(ifAddr.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0,
+               String(cString: hostBuf) == expectedLocalIp {
+                if let mask = p.pointee.ifa_netmask, mask.pointee.sa_family == UInt8(AF_INET) {
+                    var maskBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(mask, socklen_t(mask.pointee.sa_len), &maskBuf, socklen_t(maskBuf.count), nil, 0, NI_NUMERICHOST) == 0,
+                       String(cString: maskBuf) != "255.255.255.0" {
+                        continue
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     private func startBenchmarkServer() {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
@@ -465,7 +508,23 @@ final class BridgeMonitor: ObservableObject {
                     if self.stopLock.withLock({ $0 }) { break }
                     continue
                 }
+                guard Self.isAuthorizedBridgePeer(addr) else {
+                    Darwin.close(client)
+                    continue
+                }
+                let admitted = self.activeServerClientsLock.withLock { count -> Bool in
+                    if count >= Self.maxConcurrentServerClients { return false }
+                    count += 1
+                    return true
+                }
+                guard admitted else {
+                    Darwin.close(client)
+                    continue
+                }
                 DispatchQueue.global(qos: .userInitiated).async {
+                    defer {
+                        self.activeServerClientsLock.withLock { $0 = max(0, $0 - 1) }
+                    }
                     self.handleServerClient(client)
                 }
             }

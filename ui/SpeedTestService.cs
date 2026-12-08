@@ -37,22 +37,30 @@ public sealed class SpeedTestService : IDisposable
 {
     public const int Port = 19876;
     private const int ChunkBytes = 128 * 1024;
+    private const int MaxConcurrentClients = 3;
 
     private TcpListener? _listener;
     private readonly CancellationTokenSource _serverCts = new();
+    private readonly SemaphoreSlim _clientGate = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly Func<(string UsbSpeed, int UsbMbps, bool BridgeUp)> _infoProvider;
+    private readonly Func<IPAddress, bool> _peerAuthorizer;
 
-    public SpeedTestService(Func<(string UsbSpeed, int UsbMbps, bool BridgeUp)> infoProvider)
+    public SpeedTestService(
+        Func<(string UsbSpeed, int UsbMbps, bool BridgeUp)> infoProvider,
+        Func<IPAddress, bool> peerAuthorizer)
     {
         _infoProvider = infoProvider;
+        _peerAuthorizer = peerAuthorizer;
     }
 
     public void StartServer()
     {
         try
         {
-            _listener = new TcpListener(IPAddress.Any, Port);
-            _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            _listener = new TcpListener(IPAddress.Any, Port)
+            {
+                ExclusiveAddressUse = true
+            };
             _listener.Start();
             _ = AcceptLoopAsync(_serverCts.Token);
         }
@@ -62,6 +70,19 @@ public sealed class SpeedTestService : IDisposable
         }
     }
 
+    private bool IsClientAuthorized(TcpClient client)
+    {
+        try
+        {
+            if (client.Client.RemoteEndPoint is IPEndPoint ep)
+            {
+                return _peerAuthorizer(ep.Address);
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && _listener is not null)
@@ -69,13 +90,31 @@ public sealed class SpeedTestService : IDisposable
             try
             {
                 TcpClient client = await _listener.AcceptTcpClientAsync(ct);
-                _ = HandleClientAsync(client, ct);
+                if (!IsClientAuthorized(client) || !_clientGate.Wait(0))
+                {
+                    try { client.Close(); } catch { }
+                    client.Dispose();
+                    continue;
+                }
+                _ = HandleClientGatedAsync(client, ct);
             }
             catch (OperationCanceledException) { break; }
             catch
             {
                 try { await Task.Delay(200, ct); } catch (OperationCanceledException) { break; }
             }
+        }
+    }
+
+    private async Task HandleClientGatedAsync(TcpClient client, CancellationToken ct)
+    {
+        try
+        {
+            await HandleClientAsync(client, ct);
+        }
+        finally
+        {
+            try { _clientGate.Release(); } catch { }
         }
     }
 
@@ -352,5 +391,6 @@ public sealed class SpeedTestService : IDisposable
         _serverCts.Cancel();
         try { _listener?.Stop(); } catch { }
         _serverCts.Dispose();
+        _clientGate.Dispose();
     }
 }

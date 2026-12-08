@@ -77,13 +77,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        if (!File.Exists(Path.Combine(_baseDir, "MacBridge.exe")) && File.Exists(@"C:\MacBridge\MacBridge.exe"))
-        {
-            _baseDir = @"C:\MacBridge";
-        }
+        _baseDir = AppContext.BaseDirectory;
 
-        _speedService = new SpeedTestService(() => (_lastUsbSpeed, _lastUsbMbps, _lastBridgeUp));
+        _speedService = new SpeedTestService(
+            () => (_lastUsbSpeed, _lastUsbMbps, _lastBridgeUp),
+            IsAuthorizedBridgePeer);
         _speedService.StartServer();
 
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
@@ -106,7 +104,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => ApplyWindowDarkTheme();
         ApplyLocalizedChrome();
         AppendLog($"[UI] Working dir: {_baseDir}");
-        _ = Task.Run(EnsureFirewallRuleAsync);
+        _ = Task.Run(CleanupLegacyGlobalFirewallRule);
         _ = RunBackgroundProbeLoopAsync(_cts.Token);
     }
 
@@ -119,30 +117,38 @@ public partial class MainWindow : Window
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
     }
 
-    private static void EnsureFirewallRuleAsync()
+    private static bool IsAuthorizedBridgePeer(System.Net.IPAddress remoteIp)
+    {
+        if (System.Net.IPAddress.IsLoopback(remoteIp)) return true;
+        if (remoteIp.IsIPv4MappedToIPv6) remoteIp = remoteIp.MapToIPv4();
+        if (remoteIp.AddressFamily != AddressFamily.InterNetwork) return false;
+
+        var active = DetectActiveTunnelIps();
+        if (active is null) return false;
+        return string.Equals(remoteIp.ToString(), active.Value.peerIp, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Removes legacy unscoped "MacBridge SpeedTest 19876" firewall rules created by v1.0.0/v1.0.1;
+    /// macbridge.c fw_setup_thread now manages an interface-scoped rule bound strictly to 'MacBridge'.
+    /// </summary>
+    private static void CleanupLegacyGlobalFirewallRule()
     {
         try
         {
-            var checkPsi = new ProcessStartInfo("netsh", "advfirewall firewall show rule name=\"MacBridge SpeedTest 19876\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var chk = Process.Start(checkPsi);
-            chk?.WaitForExit(3000);
-            if (chk is { ExitCode: 0 }) return;
-
-            var addPsi = new ProcessStartInfo(
-                "netsh",
-                "advfirewall firewall add rule name=\"MacBridge SpeedTest 19876\" dir=in action=allow protocol=TCP localport=19876 profile=any")
+            string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(psExe)) return;
+            const string script =
+                "Get-NetFirewallRule -DisplayName 'MacBridge SpeedTest 19876' -ErrorAction SilentlyContinue | " +
+                "ForEach-Object { $if = ($_ | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue).InterfaceAlias; " +
+                "if (-not $if) { Remove-NetFirewallRule -Name $_.Name -ErrorAction SilentlyContinue } }";
+            var psi = new ProcessStartInfo(psExe, $"-NoProfile -NonInteractive -Command \"{script}\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            using var add = Process.Start(addPsi);
-            add?.WaitForExit(3000);
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(5000);
         }
         catch { }
     }

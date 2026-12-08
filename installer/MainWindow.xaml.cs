@@ -20,7 +20,9 @@ public partial class MainWindow : Window
         "MacBridgeUI.exe",
         "MacBridge.exe",
         "MacBridge-Restore.exe",
-        "wintun.dll"
+        "wintun.dll",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md"
     ];
 
     private readonly bool _isUninstallMode;
@@ -222,15 +224,76 @@ public partial class MainWindow : Window
             await RunInstallAsync();
     }
 
+    private static bool IsSafeInstallDirectory(string rawPath, out string normalizedDir)
+    {
+        normalizedDir = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPath)) return false;
+
+        try
+        {
+            string full = Path.GetFullPath(rawPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (full.Length < 4) return false;
+
+            string? root = Path.GetPathRoot(full)?
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!string.IsNullOrEmpty(root) && full.Equals(root, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            Environment.SpecialFolder[] forbiddenTopFolders =
+            [
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.SystemX86,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.CommonApplicationData,
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.CommonDesktopDirectory,
+                Environment.SpecialFolder.MyDocuments
+            ];
+
+            foreach (var sf in forbiddenTopFolders)
+            {
+                string p = Environment.GetFolderPath(sf)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!string.IsNullOrEmpty(p) && full.Equals(p, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            if (Directory.Exists(full))
+            {
+                var attrs = File.GetAttributes(full);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    return false;
+            }
+
+            normalizedDir = full;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task RunInstallAsync()
     {
-        string targetDir = TxtInstallDir.Text.Trim();
-        if (string.IsNullOrWhiteSpace(targetDir))
+        string rawTargetDir = TxtInstallDir.Text.Trim();
+        if (string.IsNullOrWhiteSpace(rawTargetDir))
         {
             MessageBox.Show(this, InstallerI18n.T("err_dir_empty"), InstallerI18n.T("err_title"),
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        if (!IsSafeInstallDirectory(rawTargetDir, out string targetDir))
+        {
+            MessageBox.Show(this, InstallerI18n.T("err_dir_unsafe"), InstallerI18n.T("err_title"),
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        TxtInstallDir.Text = targetDir;
 
         bool mkDesktop = ChkDesktop.IsChecked == true;
         bool mkStartMenu = ChkStartMenu.IsChecked == true;
@@ -344,6 +407,7 @@ public partial class MainWindow : Window
 
                 AppendStep(InstallerI18n.T("step_clean_files"), 70);
                 RemoveShortcuts();
+                RemoveFirewallRules();
 
                 try
                 {
@@ -357,8 +421,13 @@ public partial class MainWindow : Window
                     string f = Path.Combine(_uninstallDir, name);
                     try { if (File.Exists(f)) File.Delete(f); } catch { }
                 }
-                string drvCache = Path.Combine(_uninstallDir, "drv_cache");
-                try { if (Directory.Exists(drvCache)) Directory.Delete(drvCache, recursive: true); } catch { }
+                string legacyDrvCache = Path.Combine(_uninstallDir, "drv_cache");
+                try { if (Directory.Exists(legacyDrvCache)) Directory.Delete(legacyDrvCache, recursive: true); } catch { }
+
+                string progDataCache = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "MacBridge", "drv_cache");
+                try { if (Directory.Exists(progDataCache)) Directory.Delete(progDataCache, recursive: true); } catch { }
 
                 _pendingSelfDeleteDir = _uninstallDir;
                 AppendStep(InstallerI18n.T("step_done"), 100);
@@ -393,13 +462,55 @@ public partial class MainWindow : Window
                 {
                     if (!p.HasExited)
                     {
-                        p.Kill(entireProcessTree: true);
-                        p.WaitForExit(3500);
+                        if (procName == "MacBridge")
+                        {
+                            try
+                            {
+                                if (System.Threading.EventWaitHandle.TryOpenExisting($"Local\\MacBridgeStop_{p.Id}", out var ev))
+                                {
+                                    using (ev) { ev.Set(); }
+                                    if (p.WaitForExit(2500)) continue;
+                                }
+                            }
+                            catch { }
+                        }
+                        if (!p.HasExited)
+                        {
+                            p.Kill(entireProcessTree: true);
+                            p.WaitForExit(3500);
+                        }
                     }
                 }
                 catch { }
                 finally { p.Dispose(); }
             }
+        }
+    }
+
+    private static string GetSystemPowerShellPath() =>
+        Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+
+    private static void RemoveFirewallRules()
+    {
+        string netshExe = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+        if (!File.Exists(netshExe)) return;
+
+        string[] ruleNames = ["MacBridge SMB-In", "MacBridge Ping-In", "MacBridge SpeedTest 19876"];
+        foreach (string rule in ruleNames)
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo(
+                    netshExe,
+                    $"advfirewall firewall delete rule name=\"{rule}\"")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Environment.SystemDirectory
+                });
+                p?.WaitForExit(4000);
+            }
+            catch { }
         }
     }
 
@@ -437,10 +548,13 @@ public partial class MainWindow : Window
         }
 
         string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(sb.ToString()));
-        using var p = Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -EncodedCommand {encoded}")
+        using var p = Process.Start(new ProcessStartInfo(
+            GetSystemPowerShellPath(),
+            $"-NoProfile -NonInteractive -EncodedCommand {encoded}")
         {
             UseShellExecute = false,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            WorkingDirectory = Environment.SystemDirectory
         });
         p?.WaitForExit(10000);
     }
@@ -478,7 +592,7 @@ public partial class MainWindow : Window
         using var key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
             .CreateSubKey(UninstallRegPath);
         key.SetValue("DisplayName", "MacBridge");
-        key.SetValue("DisplayVersion", "1.0.1");
+        key.SetValue("DisplayVersion", "1.0.2");
         key.SetValue("Publisher", "KSLengYu");
         key.SetValue("URLInfoAbout", RepoUrl);
         key.SetValue("InstallLocation", installDir);
@@ -495,15 +609,36 @@ public partial class MainWindow : Window
         if (!_isUninstallMode || !_isFinished || string.IsNullOrEmpty(_pendingSelfDeleteDir))
             return;
 
+        if (!IsSafeInstallDirectory(_pendingSelfDeleteDir, out string safeDir))
+            return;
+
         try
         {
-            string dir = _pendingSelfDeleteDir.Replace("\"", string.Empty);
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/c timeout /t 2 /nobreak >nul & rmdir /s /q \"{dir}\"")
+            string psExe = GetSystemPowerShellPath();
+            if (!File.Exists(psExe)) return;
+
+            string uninstFile = Path.Combine(safeDir, "Uninstall.exe");
+            const string script =
+                "Start-Sleep -Seconds 2; " +
+                "if ($env:MB_UNINST_FILE -and (Test-Path -LiteralPath $env:MB_UNINST_FILE)) { " +
+                "  Remove-Item -LiteralPath $env:MB_UNINST_FILE -Force -ErrorAction SilentlyContinue " +
+                "}; " +
+                "if ($env:MB_UNINST_DIR -and (Test-Path -LiteralPath $env:MB_UNINST_DIR)) { " +
+                "  $rem = @(Get-ChildItem -LiteralPath $env:MB_UNINST_DIR -Force -ErrorAction SilentlyContinue); " +
+                "  if ($rem.Count -eq 0) { " +
+                "    Remove-Item -LiteralPath $env:MB_UNINST_DIR -Force -ErrorAction SilentlyContinue " +
+                "  } " +
+                "}";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo(psExe, $"-NoProfile -NonInteractive -EncodedCommand {encoded}")
             {
                 WorkingDirectory = Environment.SystemDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = true
-            });
+            };
+            psi.Environment["MB_UNINST_FILE"] = uninstFile;
+            psi.Environment["MB_UNINST_DIR"] = safeDir;
+            Process.Start(psi);
         }
         catch { }
     }
