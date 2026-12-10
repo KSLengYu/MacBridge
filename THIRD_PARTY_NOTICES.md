@@ -1,7 +1,7 @@
 # Third-Party Notices
 
 MacBridge
-Copyright (c) 2026 LEENTTC (KSLengYu)
+Copyright (c) 2026 KSLengYu
 
 MacBridge is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](./LICENSE) for the full license text.
 *(Note: Prior releases up to `v1.0.1` were released under the MIT License and remain available under their original license terms; subsequent commits and releases are licensed under GPL-3.0.)*
